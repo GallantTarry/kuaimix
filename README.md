@@ -11,9 +11,10 @@ Zero runtime dependencies, flat single-file architecture, full TypeScript declar
 ## Features
 
 - **Two-Letter Overwrite Workflow (`km`)**: Run `km` in any project root to generate or overwrite `./kuaimix.xml` immediately — grab it straight from your IDE file tree and drag it into your AI chat.
-- **Complete, Unmissed Output**: Includes a structured `<summary>`, a full `<directory_structure>` (with binary/oversized annotations), and complete UTF-8 `<files>` blocks with line numbers and per-file token counts.
+- **Complete, XML-Safe Output**: Includes a structured `<summary>`, a full `<directory_structure>` (with binary/non-UTF-8/oversized annotations), and `CDATA`-wrapped `<files>` blocks with line numbers and per-file token counts so source code containing XML tags never breaks boundaries.
 - **Zero Runtime Dependencies**: Built purely with the Node.js 18.18+ standard library (`dependencies: {}`).
-- **Git-Aware & Noise-Free**: Uses `git ls-files` to respect `.gitignore` natively, skips lockfiles, minified bundles, and binary assets, and always excludes `kuaimix.xml` itself to prevent self-packing.
+- **Git-Aware, Noise-Free & Secret-Safe**: Uses `git ls-files` to respect `.gitignore` natively, still enforces default ignored directories (`node_modules`, `dist`, `.venv`, etc.) even without `.gitignore`, skips lockfiles, minified bundles, binary assets, and sensitive credentials (`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_ed25519` — while keeping `.env.example`, `.env.sample`, and `.env.template`), and always excludes `kuaimix.xml` itself to prevent self-packing.
+- **Encoding-Resilient Decoding**: Automatically decodes UTF-8, UTF-16 (LE/BE with BOM), and GB18030/GBK text files instead of misclassifying Windows Chinese source files as binary.
 - **Generous 5 MB Per-File Limit**: Prevents long HTML, JSON, or monolithic source files from being silently skipped while still guarding against massive binary or log dumps.
 - **CLI + ESM / TypeScript API**: Ships completely flat at the package root with `kuaimix.js`, `kuaimix.min.js`, and `kuaimix.d.ts`.
 
@@ -50,8 +51,8 @@ km
 # Pack a specific directory -> ./my-app/kuaimix.xml
 km ./my-app
 
-# Ignore extra folders or glob patterns
-km -i "docs,assets,*.svg"
+# Ignore extra folders or glob patterns (leading "/" anchors to project root)
+km -i "docs,assets,*.svg,/tmp"
 
 # Write to a custom file path
 km -o ./snapshot.xml
@@ -73,7 +74,7 @@ km --no-line-numbers
 | `-o, --output <path>` | Custom output file path | `<dir>/kuaimix.xml` |
 | `--max-size <size>` | Skip single files larger than this size (e.g. `500kb`, `5mb`) | `5mb` |
 | `--no-line-numbers` | Omit line numbers in packed file contents | Enabled |
-| `--no-default-ignore` | Include lockfiles and minified assets | Default ignores enabled |
+| `--no-default-ignore` | Include default-ignored dirs, lockfiles, minified & sensitive files | Default ignores enabled |
 | `-v, --version` | Show version | — |
 | `-h, --help` | Show help | — |
 
@@ -84,14 +85,14 @@ km --no-line-numbers
 Every generated `kuaimix.xml` has three clean sections optimized for LLM comprehension:
 
 ```xml
-<kuaimix version="1.0.0" project="my-app">
+<kuaimix version="1.0.1" project="my-app">
 <summary>
 Project: my-app
 Packed Files: 12
-Skipped Files: 2 binary, 0 oversized (limit: 5MB)
+Skipped Files: 2 binary/non-utf8, 0 oversized (limit: 5MB)
 Total Lines: 1840
 Total Characters: 54210
-Estimated Tokens: 15320
+Estimated Tokens: 15640 (files: 15320, structure/tags: 320)
 File Discovery: git (.gitignore respected)
 Line Numbers: enabled
 </summary>
@@ -106,9 +107,11 @@ package.json
 
 <files>
 <file path="package.json" lines="20" tokens="110">
+<![CDATA[
  1: {
  2:   "name": "my-app"
 ...
+]]>
 </file>
 </files>
 </kuaimix>
@@ -137,11 +140,11 @@ console.log(`Packed ${result.packedCount} files (${result.totalLines} lines, ~${
 
 ### Exported Constants & Functions
 
-- `VERSION` — Package version string (`"1.0.0"`).
+- `VERSION` — Package version string (`"1.0.1"`).
 - `DEFAULT_OUTPUT_NAME` — Default output filename (`"kuaimix.xml"`).
 - `DEFAULT_MAX_FILE_BYTES` — Default single-file limit (`5242880` bytes / 5 MB).
-- `DEFAULT_IGNORE_DIRS` — Default ignored directory names used outside Git repositories.
-- `DEFAULT_IGNORE_PATTERNS` — Default ignored lockfile/minified/output glob patterns.
+- `DEFAULT_IGNORE_DIRS` — Default ignored directory names (enforced in both Git and non-Git directories unless `--no-default-ignore` is passed).
+- `DEFAULT_IGNORE_PATTERNS` — Default ignored lockfile, minified, output, and sensitive credential glob patterns.
 - `pack(options?)` — Scan, filter, and pack a directory into `kuaimix.xml` (returns `PackResult`).
 - `runCli(argv?)` — Invoke the CLI programmatically with custom arguments.
 - `discoverFiles(rootDir)` — List non-ignored files via `git ls-files` with a recursive fallback.
@@ -151,7 +154,15 @@ console.log(`Packed ${result.packedCount} files (${result.totalLines} lines, ~${
 
 ---
 
-## Credits & License
+## Acknowledgments
 
-- Inspired by [Repomix](https://github.com/yamadashy/repomix)
-- Licensed under the [MIT License](LICENSE)
+- **[Repomix](https://github.com/yamadashy/repomix)** — Thank you for inspiring this project and pioneering the repository-to-XML workflow for LLMs.
+- **[Node.js](https://nodejs.org/)** — Built entirely on the modern Node.js standard library (`node:util`, `TextDecoder`, `node:fs`, `node:child_process`), making zero-dependency CLI tooling possible.
+- **[esbuild](https://esbuild.github.io/)** — Powers the fast, clean ESM bundling and minification of `kuaimix.min.js`.
+- **Community & Users** — Thanks to everyone using `kuaimix` and sharing real-world edge cases and feedback to keep the tool sharp and reliable.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).

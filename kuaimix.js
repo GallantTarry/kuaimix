@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.1';
 export const DEFAULT_OUTPUT_NAME = 'kuaimix.xml';
 export const DEFAULT_MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -30,6 +30,7 @@ export const DEFAULT_IGNORE_DIRS = new Set([
 ]);
 
 export const DEFAULT_IGNORE_PATTERNS = [
+    // Lockfiles
     'package-lock.json',
     'pnpm-lock.yaml',
     'yarn.lock',
@@ -40,16 +41,29 @@ export const DEFAULT_IGNORE_PATTERNS = [
     'uv.lock',
     'composer.lock',
     'Gemfile.lock',
+    // Minified & generated artifacts
     '*.min.js',
     '*.min.css',
     '*.map',
     '**/*.egg-info/**',
+    // OS & packer outputs
     '.DS_Store',
     'Thumbs.db',
     'kuaimix.xml',
     '*-mix.xml',
     'repomix-output.*',
+    // Sensitive credentials & keys
+    '.env',
+    '.env.*',
+    '*.pem',
+    '*.key',
+    '*.p12',
+    '*.pfx',
+    'id_rsa',
+    'id_ed25519',
 ];
+
+const SAFE_ENV_RE = /(?:^|\/)\.env\.(example|sample|template)$/i;
 
 const HELP = `
 kuaimix (km) v${VERSION} — Pack an entire codebase into a single kuaimix.xml
@@ -62,7 +76,7 @@ Options:
   -o, --output <path>     Custom output file path (default: <dir>/kuaimix.xml)
       --max-size <size>   Skip single files larger than size (default: 5mb)
       --no-line-numbers   Omit line numbers in file contents
-      --no-default-ignore Include lockfiles and minified assets
+      --no-default-ignore Include default-ignored dirs, lockfiles, minified & sensitive files
   -v, --version           Show version
   -h, --help              Show help
 
@@ -74,14 +88,17 @@ Examples:
 `.trim();
 
 export function parseSize(raw) {
-    if (raw === undefined || raw === null || raw === '') return 0;
     if (typeof raw === 'number') {
         if (!Number.isFinite(raw) || raw <= 0) {
             throw new Error(`Size must be a positive number: "${raw}"`);
         }
         return Math.floor(raw);
     }
-    const match = String(raw).trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb)?$/);
+    const trimmed = raw === undefined || raw === null ? '' : String(raw).trim().toLowerCase();
+    if (!trimmed) {
+        throw new Error('Size cannot be empty (use e.g. 500kb, 5mb)');
+    }
+    const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb)?$/);
     if (!match) {
         throw new Error(`Invalid size format: "${raw}" (use e.g. 500kb, 5mb)`);
     }
@@ -108,7 +125,12 @@ function formatBytes(bytes) {
 }
 
 export function globToRegExp(pattern) {
-    const norm = pattern.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    const raw = String(pattern ?? '').trim().replace(/\\/g, '/');
+    const anchored = raw.startsWith('/');
+    const norm = raw.replace(/^\/+/, '').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!norm) {
+        return /(?!)/;
+    }
     const isPlainPath = !norm.includes('*') && !norm.includes('?');
     let regex = norm
         .replace(/[.+^${}()|[\]\\]/g, '\\$&')
@@ -118,7 +140,7 @@ export function globToRegExp(pattern) {
         .replace(/\?/g, '[^/]')
         .replace(/__GS_SLASH__/g, '(?:.*/)?')
         .replace(/__GS__/g, '.*');
-    if (!norm.includes('/')) {
+    if (!anchored && !norm.includes('/')) {
         regex = `(?:.*/)?${regex}`;
     }
     if (isPlainPath) {
@@ -165,14 +187,69 @@ export function estimateTokens(text) {
     return Math.ceil(cjk * 1.3 + rest / 3.8);
 }
 
-function decodeTextOrNull(buffer) {
-    const sample = buffer.subarray(0, Math.min(buffer.length, 8192));
-    if (sample.includes(0)) return null;
-    try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-    } catch {
-        return null;
+function hasBinaryControlChars(text) {
+    const limit = Math.min(text.length, 8192);
+    for (let i = 0; i < limit; i++) {
+        const code = text.charCodeAt(i);
+        if (
+            code === 0 ||
+            (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d && code !== 0x0c)
+        ) {
+            return true;
+        }
     }
+    return false;
+}
+
+function decodeText(buffer) {
+    if (buffer.length === 0) {
+        return { text: '', encoding: 'utf-8' };
+    }
+
+    // 1. UTF-16 BOM (LE / BE)
+    if (buffer.length >= 2) {
+        const isUtf16Le = buffer[0] === 0xff && buffer[1] === 0xfe;
+        const isUtf16Be = buffer[0] === 0xfe && buffer[1] === 0xff;
+        if (isUtf16Le || isUtf16Be) {
+            try {
+                const enc = isUtf16Le ? 'utf-16le' : 'utf-16be';
+                const text = new TextDecoder(enc, { fatal: true }).decode(buffer.subarray(2));
+                if (!hasBinaryControlChars(text)) {
+                    return { text, encoding: enc };
+                }
+            } catch {
+                return { text: null, reason: 'binary' };
+            }
+        }
+    }
+
+    // 2. NUL byte check -> binary
+    const sample = buffer.subarray(0, Math.min(buffer.length, 8192));
+    if (sample.includes(0)) {
+        return { text: null, reason: 'binary' };
+    }
+
+    // 3. Strict UTF-8
+    try {
+        return {
+            text: new TextDecoder('utf-8', { fatal: true }).decode(buffer),
+            encoding: 'utf-8',
+        };
+    } catch {
+        // Fall through to GB18030
+    }
+
+    // 4. Fallback: GB18030 (Windows GBK / ANSI Chinese text files)
+    try {
+        const text = new TextDecoder('gb18030', { fatal: true }).decode(buffer);
+        if (!hasBinaryControlChars(text)) {
+            return { text, encoding: 'gb18030' };
+        }
+    } catch {
+        // Ignore if runtime lacks GB18030 or byte sequence is invalid
+    }
+
+    return { text: null, reason: 'non-utf8' };
 }
 
 function escapeXmlAttr(str) {
@@ -181,6 +258,17 @@ function escapeXmlAttr(str) {
         .replace(/"/g, '&quot;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+function escapeXmlText(str) {
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function escapeCdata(str) {
+    return str.replace(/\]\]>/g, ']]]]><![CDATA[>');
 }
 
 function formatContent(rawText, withLineNumbers) {
@@ -248,8 +336,13 @@ export function pack(options = {}) {
         throw new Error(`Target directory not found: ${rootDir}`);
     }
 
-    const maxFileBytes =
-        options.maxSize !== undefined ? parseSize(options.maxSize) : DEFAULT_MAX_FILE_BYTES;
+    const hasCustomMaxSize =
+        options.maxSize !== undefined &&
+        options.maxSize !== null &&
+        options.maxSize !== '';
+    const maxFileBytes = hasCustomMaxSize
+        ? parseSize(options.maxSize)
+        : DEFAULT_MAX_FILE_BYTES;
     const lineNumbers = options.lineNumbers !== false;
     const useDefaultIgnore = options.defaultIgnore !== false;
     const dryRun = options.dryRun === true;
@@ -268,10 +361,12 @@ export function pack(options = {}) {
         .flatMap((item) => String(item).split(','))
         .map((s) => s.trim())
         .filter(Boolean);
-    const ignorePatterns = useDefaultIgnore
-        ? [...DEFAULT_IGNORE_PATTERNS, ...extraIgnores]
-        : extraIgnores;
-    const ignoreMatchers = ignorePatterns.map(globToRegExp);
+
+    const defaultDirPatterns = [...DEFAULT_IGNORE_DIRS].map((dir) => `**/${dir}/**`);
+    const defaultIgnoreMatchers = useDefaultIgnore
+        ? [...defaultDirPatterns, ...DEFAULT_IGNORE_PATTERNS].map(globToRegExp)
+        : [];
+    const extraIgnoreMatchers = extraIgnores.map(globToRegExp);
 
     const { files: rawFiles, viaGit } = discoverFiles(rootDir);
 
@@ -283,7 +378,14 @@ export function pack(options = {}) {
     for (const relPath of rawFiles) {
         const absPath = path.join(rootDir, relPath);
         if (isSamePath(absPath, outputPath)) continue;
-        if (ignoreMatchers.some((rx) => rx.test(relPath))) continue;
+        if (extraIgnoreMatchers.some((rx) => rx.test(relPath))) continue;
+        if (
+            defaultIgnoreMatchers.length > 0 &&
+            !SAFE_ENV_RE.test(relPath) &&
+            defaultIgnoreMatchers.some((rx) => rx.test(relPath))
+        ) {
+            continue;
+        }
 
         let stat;
         try {
@@ -303,23 +405,30 @@ export function pack(options = {}) {
         }
 
         const buf = fs.readFileSync(absPath);
-        const text = decodeTextOrNull(buf);
-        if (text === null) {
+        const decoded = decodeText(buf);
+        if (decoded.text === null) {
             skippedBinary++;
-            treeEntries.push({ relPath, note: `binary, ${formatBytes(stat.size)}` });
+            treeEntries.push({ relPath, note: `${decoded.reason}, ${formatBytes(stat.size)}` });
             continue;
         }
 
-        const { body, lines } = formatContent(text, lineNumbers);
+        const { body, lines } = formatContent(decoded.text, lineNumbers);
         const tokens = estimateTokens(body);
         const chars = body.length;
-        treeEntries.push({ relPath, note: '' });
+        const encAttr = decoded.encoding !== 'utf-8' ? ` encoding="${decoded.encoding}"` : '';
+        const safeBody = escapeCdata(body);
+        const cdata = safeBody ? `<![CDATA[\n${safeBody}\n]]>` : '<![CDATA[]]>';
+
+        treeEntries.push({
+            relPath,
+            note: decoded.encoding !== 'utf-8' ? decoded.encoding : '',
+        });
         packedFiles.push({
             path: relPath,
             lines,
             chars,
             tokens,
-            block: `<file path="${escapeXmlAttr(relPath)}" lines="${lines}" tokens="${tokens}">\n${body}\n</file>`,
+            block: `<file path="${escapeXmlAttr(relPath)}" lines="${lines}" tokens="${tokens}"${encAttr}>\n${cdata}\n</file>`,
         });
     }
 
@@ -329,32 +438,34 @@ export function pack(options = {}) {
 
     const totalLines = packedFiles.reduce((sum, f) => sum + f.lines, 0);
     const totalChars = packedFiles.reduce((sum, f) => sum + f.chars, 0);
-    const totalTokens = packedFiles.reduce((sum, f) => sum + f.tokens, 0);
+    const filesTokens = packedFiles.reduce((sum, f) => sum + f.tokens, 0);
     const treeText = renderTree(treeEntries);
+    const overheadTokens = estimateTokens(treeText) + packedFiles.length * 16 + 120;
+    const totalTokens = filesTokens + overheadTokens;
 
     const summary = [
         `Project: ${projectName}`,
         `Packed Files: ${packedFiles.length}`,
-        `Skipped Files: ${skippedBinary} binary, ${skippedLarge} oversized (limit: ${formatBytes(maxFileBytes)})`,
+        `Skipped Files: ${skippedBinary} binary/non-utf8, ${skippedLarge} oversized (limit: ${formatBytes(maxFileBytes)})`,
         `Total Lines: ${totalLines}`,
         `Total Characters: ${totalChars}`,
-        `Estimated Tokens: ${totalTokens}`,
+        `Estimated Tokens: ${totalTokens} (files: ${filesTokens}, structure/tags: ${overheadTokens})`,
         `File Discovery: ${viaGit ? 'git (.gitignore respected)' : 'filesystem (default ignore)'}`,
         `Line Numbers: ${lineNumbers ? 'enabled' : 'disabled'}`,
         `Notes:`,
         `- This file is a complete snapshot of the repository generated by kuaimix v${VERSION}.`,
-        `- Each <file> block contains the full UTF-8 contents of the file at its relative path.`,
-        `- Binary and oversized files are omitted from <files> but preserved in <directory_structure>.`,
+        `- Each <file> block wraps full file contents in CDATA to preserve XML boundaries.`,
+        `- Binary, non-UTF-8/GB18030, and oversized files are omitted from <files> but preserved in <directory_structure>.`,
     ].join('\n');
 
     const content = [
         `<kuaimix version="${VERSION}" project="${escapeXmlAttr(projectName)}">`,
         `<summary>`,
-        summary,
+        escapeXmlText(summary),
         `</summary>`,
         ``,
         `<directory_structure>`,
-        treeText,
+        escapeXmlText(treeText),
         `</directory_structure>`,
         ``,
         `<files>`,
@@ -437,7 +548,7 @@ export function runCli(argv = process.argv.slice(2)) {
 
         console.log(`\n[kuaimix] Packed "${res.projectName}" (${res.viaGit ? 'git ignore active' : 'default ignore'})`);
         console.log(
-            `  Files   : ${res.packedCount} packed (${res.skippedBinary} binary, ${res.skippedLarge} oversized skipped)`
+            `  Files   : ${res.packedCount} packed (${res.skippedBinary} binary/non-utf8, ${res.skippedLarge} oversized skipped)`
         );
         console.log(
             `  Size    : ~${res.totalTokens.toLocaleString()} tokens · ${res.totalLines.toLocaleString()} lines · ${res.totalChars.toLocaleString()} chars`

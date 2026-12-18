@@ -1,6 +1,6 @@
 {
   "name": "kuaimix",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Pack an entire codebase into a single, AI-ready kuaimix.xml in one command (km). Zero runtime dependencies.",
   "type": "module",
   "author": "TuKuai",

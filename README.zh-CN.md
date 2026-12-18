@@ -11,9 +11,10 @@
 ## 核心特性
 
 - **敲 `km` 即刻覆盖更新**：每次运行直接在项目根目录生成或覆盖 `./kuaimix.xml`，在 IDE 左侧文件树里顺手一拖就能发给 AI 审查。
-- **信息完整不遗漏**：输出包含项目统计摘要（`<summary>`）、完整目录树（`<directory_structure>`，保留二进制与超大文件标注）以及带精确行号和 Token 统计的源码正文（`<files>`）。
+- **信息完整且 XML 边界安全**：输出包含项目统计摘要（`<summary>`）、完整目录树（`<directory_structure>`，保留二进制、非 UTF-8 与超大文件标注）以及使用 `CDATA` 包裹的源码正文（`<files>`），附带精确行号和 Token 统计，源码内含 XML 标签也不会击穿结构。
 - **零运行时依赖**：纯 Node.js 18.18+ 标准库实现（`dependencies: {}`），安装快、瞬间启动。
-- **精准遵守 `.gitignore`**：在 Git 仓库中直接调用 `git ls-files` 读取未忽略文件，自动跳过锁文件、压缩产物与二进制文件，且始终自动排除 `kuaimix.xml` 自身防止套娃。
+- **精准遵守 `.gitignore` 且自带安全兜底**：在 Git 仓库中直接调用 `git ls-files`，即使尚未创建 `.gitignore` 也会默认兜底排除 `node_modules`、`dist`、`.venv` 等构建与依赖目录；自动跳过锁文件、压缩产物、二进制文件及 `.env` / `.env.*` / `*.pem` / `*.key` / `*.p12` / `*.pfx` / `id_rsa` / `id_ed25519` 等敏感凭据（同时放行 `.env.example` / `.env.sample` / `.env.template`），且始终排除 `kuaimix.xml` 自身防止套娃。
+- **多编码兼容**：自动识别 UTF-8、带 BOM 的 UTF-16（LE/BE）以及 Windows 常见的 GB18030/GBK 中文文本，避免把非 UTF-8 源码误判为二进制跳过。
 - **宽松的 5 MB 单文件上限**：避免长 HTML、长配置文件或单文件工具被静默截断，同时拦截巨型日志或二进制垃圾。
 - **CLI + 代码调用双支持**：根目录扁平提供 `kuaimix.js`、`kuaimix.min.js` 和 `kuaimix.d.ts`，命令行和 Node.js / TypeScript 项目都能直接用。
 
@@ -50,8 +51,8 @@ km
 # 打包指定目录 -> ./my-app/kuaimix.xml
 km ./my-app
 
-# 额外排除目录或匹配规则
-km -i "docs,assets,*.svg"
+# 额外排除目录或匹配规则（前导 "/" 锚定项目根目录）
+km -i "docs,assets,*.svg,/tmp"
 
 # 自定义输出文件路径
 km -o ./snapshot.xml
@@ -73,7 +74,7 @@ km --no-line-numbers
 | `-o, --output <path>` | 自定义输出文件路径 | `<dir>/kuaimix.xml` |
 | `--max-size <size>` | 跳过超过该体积的单个文件（如 `500kb`、`5mb`） | `5mb` |
 | `--no-line-numbers` | 不在正文中附加行号 | 默认带行号 |
-| `--no-default-ignore` | 取消默认排除（包含锁文件和压缩产物） | 默认开启排除 |
+| `--no-default-ignore` | 取消默认排除（包含默认忽略目录、锁文件、压缩产物与敏感文件） | 默认开启排除 |
 | `-v, --version` | 查看版本号 | — |
 | `-h, --help` | 查看帮助信息 | — |
 
@@ -84,14 +85,14 @@ km --no-line-numbers
 生成的 `kuaimix.xml` 由三个清晰区块组成，方便大模型零遗漏理解整个仓库：
 
 ```xml
-<kuaimix version="1.0.0" project="my-app">
+<kuaimix version="1.0.1" project="my-app">
 <summary>
 Project: my-app
 Packed Files: 12
-Skipped Files: 2 binary, 0 oversized (limit: 5MB)
+Skipped Files: 2 binary/non-utf8, 0 oversized (limit: 5MB)
 Total Lines: 1840
 Total Characters: 54210
-Estimated Tokens: 15320
+Estimated Tokens: 15640 (files: 15320, structure/tags: 320)
 File Discovery: git (.gitignore respected)
 Line Numbers: enabled
 </summary>
@@ -106,9 +107,11 @@ package.json
 
 <files>
 <file path="package.json" lines="20" tokens="110">
+<![CDATA[
  1: {
  2:   "name": "my-app"
 ...
+]]>
 </file>
 </files>
 </kuaimix>
@@ -137,11 +140,11 @@ console.log(`已打包 ${result.packedCount} 个文件（${result.totalLines} �
 
 ### 导出常量与 API
 
-- `VERSION` — 当前版本号（`"1.0.0"`）。
+- `VERSION` — 当前版本号（`"1.0.1"`）。
 - `DEFAULT_OUTPUT_NAME` — 默认输出文件名（`"kuaimix.xml"`）。
 - `DEFAULT_MAX_FILE_BYTES` — 默认单文件上限（`5242880` 字节 / 5 MB）。
-- `DEFAULT_IGNORE_DIRS` — 非 Git 仓库下的默认忽略目录集合。
-- `DEFAULT_IGNORE_PATTERNS` — 默认忽略的锁文件、压缩产物与输出文件规则。
+- `DEFAULT_IGNORE_DIRS` — 默认忽略目录集合（无论是否为 Git 仓库均生效，传入 `--no-default-ignore` 可关闭）。
+- `DEFAULT_IGNORE_PATTERNS` — 默认忽略的锁文件、压缩产物、输出文件与敏感凭据规则。
 - `pack(options?)` — 扫描、过滤并打包目录生成 `kuaimix.xml`（返回 `PackResult`）。
 - `runCli(argv?)` — 以编程方式传入参数运行 CLI。
 - `discoverFiles(rootDir)` — 优先通过 `git ls-files` 列出文件，非 Git 目录自动回退遍历。
@@ -151,7 +154,15 @@ console.log(`已打包 ${result.packedCount} 个文件（${result.totalLines} �
 
 ---
 
-## 致谢与开源协议
+## 致谢
 
-- 灵感来源：[Repomix](https://github.com/yamadashy/repomix)
-- 基于 [MIT License](LICENSE) 开源
+- **[Repomix](https://github.com/yamadashy/repomix)** — 感谢开创了将完整代码仓库打包为 XML 供大模型通读的优雅范式，为本项目提供了核心灵感。
+- **[Node.js](https://nodejs.org/)** — 感谢现代标准库（`node:util`、`TextDecoder`、`node:fs`、`node:child_process`），让零运行时依赖的命令行工具成为可能。
+- **[esbuild](https://esbuild.github.io/)** — 感谢提供极速、干净的 ESM 打包与压缩构建支持。
+- **开发者与用户** — 感谢每一位使用 `kuaimix` 并反馈边界场景与改进建议的同好。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
