@@ -1,6 +1,6 @@
 # kuaimix
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+English | [简体中文](./README.zh-CN.md)
 
 Pack an entire codebase into a single, complete, AI-ready **`kuaimix.xml`** right inside your project root with two letters (`km`).
 
@@ -165,4 +165,4 @@ console.log(`Packed ${result.packedCount} files (${result.totalLines} lines, ~${
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](./LICENSE).

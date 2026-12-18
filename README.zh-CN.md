@@ -1,6 +1,6 @@
 # kuaimix
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](./README.md) | 简体中文
 
 在任意项目根目录敲两个字母 **`km`**，立刻生成并覆盖更新一份完整、无遗漏、适合 AI 通读的全项目快照文件 **`kuaimix.xml`**。
 
@@ -165,4 +165,4 @@ console.log(`已打包 ${result.packedCount} 个文件（${result.totalLines} �
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [MIT License](./LICENSE) 开源。
