@@ -1,0 +1,64 @@
+{
+  "name": "kuaimix",
+  "version": "1.0.0",
+  "description": "Pack an entire codebase into a single, AI-ready kuaimix.xml in one command (km). Zero runtime dependencies.",
+  "type": "module",
+  "author": "TuKuai",
+  "license": "MIT",
+  "homepage": "https://github.com/GallantTarry/kuaimix#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GallantTarry/kuaimix.git"
+  },
+  "bugs": {
+    "url": "https://github.com/GallantTarry/kuaimix/issues"
+  },
+  "main": "./kuaimix.js",
+  "types": "./kuaimix.d.ts",
+  "exports": {
+    ".": {
+      "types": "./kuaimix.d.ts",
+      "import": "./kuaimix.js",
+      "default": "./kuaimix.js"
+    },
+    "./min": {
+      "types": "./kuaimix.d.ts",
+      "import": "./kuaimix.min.js",
+      "default": "./kuaimix.min.js"
+    }
+  },
+  "bin": {
+    "kuaimix": "./kuaimix.js",
+    "km": "./kuaimix.js"
+  },
+  "files": [
+    "kuaimix.js",
+    "kuaimix.min.js",
+    "kuaimix.d.ts",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "npx -y esbuild kuaimix.js --bundle --minify --format=esm --platform=node --target=node18 --outfile=kuaimix.min.js",
+    "prepublishOnly": "npm run build"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "context",
+    "codebase",
+    "packer",
+    "xml",
+    "cli",
+    "zero-dependency"
+  ],
+  "dependencies": {},
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  }
+}
